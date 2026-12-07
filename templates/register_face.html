@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+{% block title %}Register face{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Capture face: {{ student.name }} ({{ student.roll_no }})</h2>
+
+  {% if not models_ready %}
+  <div class="flash error">
+    The face model files are missing. Close the app, run
+    <code>python download_models.py</code> in the terminal, then start the app again.
+  </div>
+  {% else %}
+  {% if student.face_data %}
+  <p class="hint">A face is already saved for this student. Capturing again will replace it.</p>
+  {% endif %}
+  <p>Only the student should be in front of the camera, with good light on the face.
+     When you press the button, 5 photos are taken; follow the instructions on the screen.</p>
+
+  <div class="camera-box">
+    <video id="video" class="mirror" autoplay playsinline muted></video>
+    <div id="prompt" class="prompt">Starting camera...</div>
+  </div>
+  <canvas id="canvas" hidden></canvas>
+
+  <p>
+    <button id="captureBtn" type="button" disabled>Capture 5 photos</button>
+    <a class="button secondary" href="{{ url_for('students') }}">Skip for now</a>
+  </p>
+  <div id="result" class="flash" hidden></div>
+
+  <script>
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const promptBox = document.getElementById("prompt");
+    const btn = document.getElementById("captureBtn");
+    const resultBox = document.getElementById("result");
+
+    const steps = [
+      "Look straight at the camera",
+      "Turn your head a little to the LEFT",
+      "Turn your head a little to the RIGHT",
+      "Look straight and smile",
+      "Look straight again"
+    ];
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    function showResult(ok, text) {
+      resultBox.hidden = false;
+      resultBox.className = "flash " + (ok ? "ok" : "error");
+      resultBox.textContent = text;
+    }
+
+    // Turn the webcam on
+    navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false })
+      .then(stream => {
+        video.srcObject = stream;
+        promptBox.textContent = "Camera ready. Press the button when the student is in position.";
+        btn.disabled = false;
+      })
+      .catch(err => {
+        promptBox.textContent = "Camera not available: " + err.name +
+          ". Allow the camera for this site (click the lock icon next to the address) and reload.";
+      });
+
+    // Take the 5 photos, then send them to the server
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      resultBox.hidden = true;
+      const photos = [];
+      const w = video.videoWidth || 640, h = video.videoHeight || 480;
+      canvas.width = 640;
+      canvas.height = Math.round(640 * h / w);
+      const ctx = canvas.getContext("2d");
+
+      for (let i = 0; i < steps.length; i++) {
+        promptBox.textContent = steps[i];
+        await sleep(1500);                       // time to follow the instruction
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        photos.push(canvas.toDataURL("image/jpeg", 0.9));
+      }
+
+      promptBox.textContent = "Checking the photos...";
+      try {
+        const resp = await fetch(window.location.href, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ images: photos })
+        });
+        const data = await resp.json();
+        showResult(data.ok, data.message);
+        if (data.ok) {
+          promptBox.textContent = "Done!";
+          setTimeout(() => { window.location = data.redirect; }, 1800);
+          return;
+        }
+      } catch (e) {
+        showResult(false, "Could not reach the server. Is the app still running?");
+      }
+      promptBox.textContent = "Try again when ready.";
+      btn.disabled = false;
+    });
+  </script>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+
+{% if active %}
+<div class="card live">
+  <h2>Attendance is OPEN</h2>
+  <p><strong>{{ active.subject }}</strong>{% if active.class_name %} &middot; {{ active.class_name }}{% endif %}</p>
+  <p class="timer">Closes in <span id="timer" data-remaining="{{ remaining }}">--:--</span></p>
+  <p>Class code for students: <span class="code-box" id="codeBox">{{ code }}</span>
+     <span class="code-left">changes in <strong id="codeLeft">{{ code_left }}</strong>s</span></p>
+  <p class="hint">Show this screen on the projector. Students open <strong>{{ checkin_url }}</strong>,
+     type the code they see <em>now</em>, then show their ID card and turn their head when asked.</p>
+  <p>Marked present so far: <strong id="presentCount">{{ present_now }}</strong> of {{ total_students }} students</p>
+  <ul id="recentList" class="recent"></ul>
+  <div id="rejectedBox" hidden>
+    <strong>Rejected attempts</strong>
+    <ul id="rejectedList" class="rejected"></ul>
+  </div>
+  <form method="post" action="{{ url_for('close_session', session_id=active.id) }}">
+    <button class="danger" type="submit">Close attendance now</button>
+  </form>
+</div>
+<script>
+  // Counts down on screen; when it reaches 0 the page reloads and the server shows it as closed.
+  const el = document.getElementById("timer");
+  let left = parseInt(el.dataset.remaining, 10);
+  function tick() {
+    const m = String(Math.floor(left / 60)).padStart(2, "0");
+    const s = String(left % 60).padStart(2, "0");
+    el.textContent = m + ":" + s;
+    if (left <= 0) { location.reload(); return; }
+    left -= 1;
+    setTimeout(tick, 1000);
+  }
+  tick();
+
+  // Every 3 seconds ask the server who has been marked present, and update the list.
+  async function refreshLive() {
+    try {
+      const resp = await fetch("{{ url_for('session_live', session_id=active.id) }}");
+      const data = await resp.json();
+      document.getElementById("presentCount").textContent = data.present;
+      const list = document.getElementById("recentList");
+      list.innerHTML = "";
+      data.recent.forEach(s => {
+        const li = document.createElement("li");
+        li.textContent = s.name + " (" + s.roll_no + ") - " + s.time;
+        list.appendChild(li);
+      });
+      // rejected attempts (wrong face, failed head-turn check, ...)
+      const rej = document.getElementById("rejectedList");
+      rej.innerHTML = "";
+      data.rejected.forEach(r => {
+        const li = document.createElement("li");
+        li.textContent = r.roll_no + " - " + r.reason + " - " + r.time;
+        rej.appendChild(li);
+      });
+      document.getElementById("rejectedBox").hidden = data.rejected.length === 0;
+      // the class code changes by itself; show the newest one
+      if (data.code) {
+        document.getElementById("codeBox").textContent = data.code;
+        codeLeft = data.code_left;
+      }
+      if (data.status !== "open") { location.reload(); }
+    } catch (e) { /* server busy - try again next time */ }
+  }
+  let codeLeft = parseInt(document.getElementById("codeLeft").textContent, 10);
+  setInterval(() => {                       // count down between server updates
+    codeLeft = Math.max(0, codeLeft - 1);
+    document.getElementById("codeLeft").textContent = codeLeft;
+    if (codeLeft === 0) { refreshLive(); }
+  }, 1000);
+  refreshLive();
+  setInterval(refreshLive, 3000);
+</script>
+{% else %}
+<div class="card">
+  <h2>Start attendance</h2>
+  <p>The session stays open for {{ minutes }} minutes and then closes by itself.</p>
+  <form method="post" action="{{ url_for('start_session') }}">
+    <label>Subject <input name="subject" required placeholder="e.g. Data Structures"></label>
+    <label>Class <input name="class_name" placeholder="e.g. III CSE-A"></label>
+    <button type="submit">Start attendance</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>Past sessions</h2>
+  {% if past %}
+  <table>
+    <tr><th>Subject</th><th>Class</th><th>Started</th><th>Present</th><th>Report</th></tr>
+    {% for s in past %}
+    <tr>
+      <td>{{ s.subject }}</td>
+      <td>{{ s.class_name or "-" }}</td>
+      <td>{{ s.started_at | fmt_time }}</td>
+      <td>{{ s.present }} / {{ total_students }}</td>
+      <td><a href="{{ url_for('report', session_id=s.id) }}">Download Excel</a></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p>No sessions yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

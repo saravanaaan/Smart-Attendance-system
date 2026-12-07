@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Students{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Students ({{ students|length }})</h2>
+  <p><a class="button" href="{{ url_for('register_student') }}">+ Register new student</a></p>
+  {% if students %}
+  <table>
+    <tr><th>Roll No</th><th>Name</th><th>Department</th><th>Face</th><th>ID card</th></tr>
+    {% for s in students %}
+    <tr>
+      <td>{{ s.roll_no }}</td>
+      <td>{{ s.name }}</td>
+      <td>{{ s.department or "-" }}</td>
+      <td>
+        {% if s.has_face %}Registered &middot; <a href="{{ url_for('register_face', roll_no=s.roll_no) }}">redo</a>
+        {% else %}<a href="{{ url_for('register_face', roll_no=s.roll_no) }}">Capture face</a>{% endif %}
+      </td>
+      <td><a href="{{ url_for('id_card', roll_no=s.roll_no) }}">Download</a>
+        &nbsp;&middot;&nbsp;
+        <form method="post" action="{{ url_for('delete_student', roll_no=s.roll_no) }}" style="display:inline"
+              onsubmit="return confirm('Delete {{ s.name }} ({{ s.roll_no }})? This also removes their attendance records.');">
+          <button type="submit" class="linklike">Delete</button>
+        </form></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p>No students registered yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

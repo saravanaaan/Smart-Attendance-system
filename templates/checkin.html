@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% block title %}Student check-in{% endblock %}
+{% block content %}
+<div class="card narrow wide">
+  <h2>Student check-in</h2>
+
+  <!-- STEP 1: class code -->
+  <div id="stepCode">
+    <p>Type the 6-digit class code that is on the teacher's screen <strong>right now</strong>. It changes every 30 seconds.</p>
+    <label>Class code
+      <input id="codeInput" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="off">
+    </label>
+    <button id="joinBtn" type="button">Continue</button>
+  </div>
+
+  <!-- STEP 2 + 3: camera -->
+  <div id="stepCamera" hidden>
+    <p id="classInfo" class="hint"></p>
+    <div class="camera-box">
+      <video id="video" autoplay playsinline muted></video>
+      <div id="prompt" class="prompt">Starting camera...</div>
+    </div>
+    <canvas id="canvas" hidden></canvas>
+    <button id="retryBtn" type="button" hidden>Try again</button>
+  </div>
+
+  <div id="result" class="flash" hidden></div>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let token = "", classLeft = 0, stream = null, running = false;
+
+  function post(url, body) {
+    return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(body) }).then(r => r.json());
+  }
+  function showResult(ok, text) {
+    const box = $("result");
+    box.hidden = false;
+    box.className = "flash " + (ok ? "ok" : "error");
+    box.textContent = text;
+  }
+  function frame() {                         // current camera picture as a JPEG data URL
+    const v = $("video"), c = $("canvas");
+    const w = v.videoWidth || 640, h = v.videoHeight || 480;
+    c.width = 640; c.height = Math.round(640 * h / w);
+    c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.9);
+  }
+
+  // ---- step 1: class code ----
+  $("joinBtn").addEventListener("click", async () => {
+    const code = $("codeInput").value.trim();
+    const data = await post("/checkin/join", { code });
+    if (!data.ok) { showResult(false, data.message); return; }
+    token = data.token;                       // proof that this device typed a valid code
+    $("result").hidden = true;
+    classLeft = data.seconds_left;
+    $("classInfo").textContent = data.subject + (data.class_name ? " - " + data.class_name : "");
+    $("stepCode").hidden = true;
+    $("stepCamera").hidden = false;
+    startCamera();
+  });
+  $("codeInput").addEventListener("keydown", e => { if (e.key === "Enter") $("joinBtn").click(); });
+
+  async function startCamera() {
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+      $("video").srcObject = stream;
+      await sleep(800);
+      runCheckin();
+    } catch (err) {
+      $("prompt").textContent = "Camera not available: " + err.name + ". Allow the camera and reload.";
+    }
+  }
+
+  // ---- step 2 + 3: ID card, then face ----
+  async function runCheckin() {
+    if (running) return;
+    running = true;
+    $("retryBtn").hidden = true;
+    $("result").hidden = true;
+    $("video").classList.remove("mirror");           // normal (un-mirrored) view while scanning the card
+    $("prompt").textContent = "Hold your ID card with the QR code in front of the camera";
+
+    let idImage = null, student = null;
+    for (let i = 0; i < 40 && !idImage; i++) {       // about 30 seconds of trying
+      const shot = frame();
+      const data = await post("/checkin/scan", { token, image: shot });
+      if (data.found && data.ok) { idImage = shot; student = data; }
+      else if (data.found && !data.ok) { finish(false, data.message); return; }
+      else if (data.expired) { backToCode(data.message); return; }
+      else if (data.message && !data.found) { finish(false, data.message); return; }
+      else await sleep(700);
+    }
+    if (!idImage) { finish(false, "The ID card could not be read. Hold the QR code closer and steady."); return; }
+
+    $("prompt").textContent = "Hello " + student.name + "! Put the card down and look at the camera";
+    $("video").classList.add("mirror");
+    await sleep(2200);
+
+    // the server randomly chooses "left" or "right" so a photo or a recorded video cannot be prepared
+    const ch = await post("/checkin/challenge", { token });
+    if (ch.expired) { backToCode(ch.message); return; }
+    if (!ch.ok) { finish(false, ch.message || "Could not start the check."); return; }
+
+    const faces = [];
+    $("prompt").textContent = "Look straight at the camera";
+    for (let i = 0; i < 3; i++) { await sleep(500); faces.push(frame()); }
+
+    const side = ch.direction.toUpperCase();
+    $("prompt").textContent = "Now slowly turn your head to your " + side + ", then come back";
+    await sleep(700);
+    for (let i = 0; i < 6; i++) { await sleep(450); faces.push(frame()); }
+
+    $("prompt").textContent = "Checking...";
+    let data;
+    try {
+      data = await post("/checkin/mark", { token, challenge: ch.challenge, id_image: idImage, face_images: faces });
+    } catch (e) {
+      finish(false, "Could not reach the server."); return;
+    }
+    if (data.expired) { backToCode(data.message); return; }
+    let text = data.message;
+    if (data.score !== undefined) text += "  (match score " + data.score + ")";
+    if (data.yaw_min !== undefined) text += "  (head turn measured: " + data.yaw_min + " to " + data.yaw_max + ")";
+    finish(data.ok, text, data.locked);
+  }
+
+  function backToCode(message) {              // link expired: type the (new) class code again
+    running = false;
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    $("stepCamera").hidden = true;
+    $("stepCode").hidden = false;
+    $("codeInput").value = "";
+    showResult(false, message);
+  }
+
+  function finish(ok, message, locked) {
+    running = false;
+    showResult(ok, message);
+    if (ok) {
+      $("prompt").textContent = "Done";
+      if (stream) stream.getTracks().forEach(t => t.stop());       // switch the camera off
+    } else {
+      $("prompt").textContent = "Not marked";
+      $("retryBtn").hidden = !!locked;
+    }
+  }
+  $("retryBtn").addEventListener("click", runCheckin);
+</script>
+{% endblock %}

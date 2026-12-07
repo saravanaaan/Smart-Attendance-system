@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Teacher login{% endblock %}
+{% block content %}
+<div class="card narrow">
+  <h2>Teacher login</h2>
+  <form method="post">
+    <label>Username <input name="username" required autofocus></label>
+    <label>Password <input name="password" type="password" required></label>
+    <button type="submit">Login</button>
+  </form>
+</div>
+{% endblock %}
